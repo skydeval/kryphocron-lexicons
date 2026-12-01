@@ -10,6 +10,7 @@ the kryphocron private disclosure channel.
 
 | Version | Supported |
 | ------- | --------- |
+| 0.4.x   | ✅        |
 | 0.3.x   | ✅        |
 | < 0.3   | ❌        |
 
@@ -27,15 +28,16 @@ canonicalization — are in scope and welcome.
 
 - **Three-way consistency check bypass.** Any path that
   produces a successful build with mismatched lexicon JSON,
-  `kryphocron-manifest.json`, and codegen output. The §5.3
-  check is supposed to fail loudly on drift in any direction.
+  `kryphocron-manifest.json`, and codegen output. The check is
+  supposed to fail loudly on drift in any direction.
 - **Generated-code integrity.** Any path that produces a
   successful build whose generated code differs from what the
-  shipped lexicon JSON produces — for example, edited codegen
-  output surviving a rebuild instead of being regenerated, or
+  shipped lexicon JSON produces — for example, edited shipped
+  output passing its stamp check, shipped output being used for
+  lexicons other than the ones it was generated from, or
   `KRYPHOCRON_CODEGEN_HASH` not reflecting the code actually
   compiled.
-- **§5.4 audience-invariant bypass.** Any path that ships a
+- **Audience-invariant bypass.** Any path that ships a
   private-tier lexicon without `audienceList` enforcement or
   without `audience_exempt: true` plus a non-empty
   `exemption_reason`.
@@ -57,6 +59,6 @@ canonicalization — are in scope and welcome.
   kryphocron-lexicons's own lexicons. The crate's registry is
   closed to the `tools.kryphocron.*` namespace; operator-side
   lexicon validation lives in their own build pipelines.
-- The `cargo install proto-blue-codegen` step itself — the
-  build-environment trust model is the operator's
-  responsibility.
+- The `cargo install proto-blue-codegen` step itself, when
+  building from a git checkout — the build-environment trust
+  model is the operator's responsibility.

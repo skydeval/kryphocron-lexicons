@@ -15,10 +15,10 @@
 //! - The v1 lexicon JSON resources in `lexicons/`.
 //! - `kryphocron-manifest.json` + `.kryphocron-manifest.lock` +
 //!   `version.json` — the substrate-specific sidecar mechanism.
-//! - `build.rs` — the codegen + post-processing pipeline. Invokes
-//!   `proto-blue-codegen` as a subprocess; the primary
-//!   library-API path is blocked on proto-blue exporting a
-//!   `lib.rs`.
+//! - `build.rs` — the codegen + post-processing pipeline. Uses the
+//!   generated code shipped in `generated/` when it matches the
+//!   lexicons, and otherwise runs `proto-blue-codegen` as a
+//!   subprocess.
 //! - [`Tier`], [`Visibility`], [`UnknownNsid`], [`SemVer`],
 //!   [`DeprecationState`], [`LexiconRegistryEntry`] — the tier
 //!   vocabulary. Rust's orphan rules require

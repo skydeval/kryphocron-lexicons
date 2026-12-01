@@ -26,10 +26,13 @@ version.json ─┘                                                             
 3. **Stage the codegen input.** Every lexicon whose `main` def is not
    a procedure is copied into `OUT_DIR/codegen-input/`, keeping its
    relative path. Procedures are left out (see below).
-4. **Run codegen.** `OUT_DIR/codegen-output/` is cleared, then
-   `proto-blue-codegen --lexicons <staged> --output <out>` runs.
-   Clearing first means a lexicon removed since the last build cannot
-   leave stale generated files behind.
+4. **Produce the codegen output.** `OUT_DIR/codegen-output/` is
+   cleared, then filled from the shipped output if it matches the
+   staged input, or else by running
+   `proto-blue-codegen --lexicons <staged> --output <out>` (see
+   [Shipped output](#shipped-output)). Clearing first means a lexicon
+   removed since the last build cannot leave stale generated files
+   behind.
 5. **Run the three-way consistency check** (below).
 6. **Check manifest kinds** (see
    [manifest-and-lockfile.md](manifest-and-lockfile.md)).
@@ -49,19 +52,52 @@ newtypes for formatted strings (`did`, `at-uri`, `datetime` and so
 on) and tagged enums for unions, so wire data is type-checked before
 it reaches any authorization decision.
 
-`proto-blue-codegen` 0.3.x ships only as a binary. The build script
-finds it on `PATH` and runs it as a subprocess. A missing binary
-fails the build with the install command:
+`proto-blue-codegen` 0.3.x ships only as a binary. When the build
+has to run it, the build script finds it on `PATH` and runs it as a
+subprocess. A missing binary fails the build with the install
+command:
 
 ```bash
 cargo install proto-blue-codegen --version '~0.3.1'
 ```
 
-This applies to anyone building the crate, including downstream
-crates that depend on it: the generated code is not committed or
-packaged, so every build regenerates it. If `proto-blue-codegen`
-later exposes a library API, calling it in-process is a contained
-change to one function.
+The published crate ships its generated code, so downstream builds
+never run the binary. It is needed to build from a git checkout, or
+after changing a lexicon. If `proto-blue-codegen` later exposes a
+library API, calling it in-process is a contained change to one
+function.
+
+### Shipped output
+
+The generated code is not tracked in git. A release exports it to
+`generated/`, which the package includes:
+
+- `generated/codegen-output/` is the generator's output tree.
+- `generated/stamp.json` records two digests: `inputs_sha256` over the
+  staged codegen input, and `output_sha256` over the output.
+
+Both digests use the codegen-hash scheme below, over `.json` and
+`.rs` files respectively.
+
+The build picks its source like this:
+
+1. With `KRYPHOCRON_EXPORT_GENERATED=1`, it runs codegen and rewrites
+   `generated/` from the result. A release runs this.
+2. Otherwise, if `generated/stamp.json` exists and its
+   `inputs_sha256` equals the digest of the current staged input, it
+   copies the shipped output. The copy must hash to `output_sha256`,
+   or the build fails with `ShippedCodegenModified`.
+3. Otherwise it runs codegen. In a checkout, editing a lexicon makes
+   the shipped output stale, and the build regenerates.
+
+`KRYPHOCRON_REQUIRE_SHIPPED=1` turns step 3 into a failure
+(`ShippedCodegenUnusable`). A release sets it for `cargo publish`, so
+the packaged crate is proven to build without the binary.
+
+The input digest decides between steps 2 and 3, so a shipped tree
+is used only for the exact lexicons it was generated from. Everything
+after codegen, from the consistency check onward, runs the same way
+on either path.
 
 The proto-blue dependencies are pinned to `~0.3.1` (patch updates
 only). The registry and the consistency check depend on the
@@ -136,24 +172,25 @@ All three are written to `OUT_DIR` and pulled in with `include!`:
 
 ## The codegen hash
 
-The generated code is never committed. It lives in `OUT_DIR` and is
-rebuilt from the lexicons on every build. A hand edit to a generated
-file therefore cannot survive a rebuild, because regeneration
-overwrites it.
+`KRYPHOCRON_CODEGEN_HASH` publishes a digest of the generated code,
+so two builds can be compared. Relative paths use `/` on every
+platform, so the digest does not depend on the build host.
 
-`KRYPHOCRON_CODEGEN_HASH` publishes a digest of what was generated,
-so two builds can be compared. The build does not check it against a
-committed expected value. A committed hash file would be the stricter
-design, but it would need updating on every lexicon change and every
-generator bump. With uncommitted output, it would guard against
-little. To extend a generated type, add trait impls in a separate
-module; never edit the generated source.
+The shipped output is checked against the same digest: its
+`output_sha256` must equal the hash of the files copied into
+`OUT_DIR`, so an edit to the shipped code fails the build. The export
+writes the stamp, so no hand-maintained hash file goes stale. Output
+generated during the build is not checked against anything; it was
+just produced from the lexicons. To extend a generated type, add
+trait impls in a separate module; never edit the generated source.
 
 ## Failure modes
 
 | Error | Cause |
 | --- | --- |
-| `CodegenBinaryMissing` | `proto-blue-codegen` is not on `PATH`. |
+| `CodegenBinaryMissing` | Codegen has to run (no matching shipped output) and `proto-blue-codegen` is not on `PATH`. |
+| `ShippedCodegenModified` | The shipped output does not hash to the `output_sha256` in its stamp. |
+| `ShippedCodegenUnusable` | `KRYPHOCRON_REQUIRE_SHIPPED=1` is set and the shipped output is missing or was generated from other lexicons. |
 | `CodegenFailed` | The generator exited non-zero. |
 | `LexiconParse`, `DuplicateLexicon` | A lexicon file does not parse, or two share an NSID. |
 | `ManifestSchemaVersion`, `LockfileSchemaVersion` | An unrecognized `manifest_version` or `lock_version`. Only `1.0.0` is accepted, and the build never guesses at another schema. |

@@ -1,37 +1,36 @@
 //! Build script for the `kryphocron-lexicons` companion crate.
 //!
-//! Pipeline shape (per §5.2 / §5.3 / §5.4):
+//! Pipeline shape :
 //!
-//! 1. Discover the `proto-blue-codegen` binary on `PATH` via the
-//!    `which` crate. The §5.2 primary library-API integration path
-//!    requires `proto-blue-codegen` to expose `Generator` and
-//!    `load_lexicons` from a `lib.rs`; v0.3.x ships binary-only,
-//!    so the build uses the subprocess fallback.
-//! 2. Invoke the binary as a subprocess against `lexicons/` and
-//!    write its output to `OUT_DIR/codegen-output/`.
+//! 1. Stage the non-procedure lexicons as codegen input.
+//! 2. Produce `OUT_DIR/codegen-output/`. If `generated/` holds output
+//!    exported from exactly this input (its `stamp.json` records the
+//!    input digest), copy it and check it against the stamped output
+//!    digest. Otherwise find `proto-blue-codegen` on `PATH` and run it
+//!    as a subprocess (0.3.x ships only as a binary).
+//!    `KRYPHOCRON_EXPORT_GENERATED=1` always runs codegen and writes
+//!    `generated/`, for release.
 //! 3. Parse `kryphocron-manifest.json` and `.kryphocron-manifest.lock`
 //!    plus `version.json`.
-//! 4. Three-way consistency check (§5.3): the NSID sets from
+//! 4. Three-way consistency check: the NSID sets from
 //!    `lexicons/`, the manifest, and the codegen output must
 //!    match. Mismatch in any direction is a build failure with a
 //!    diagnostic message naming the offending NSID(s).
-//! 5. Lockfile validation (§5.4): `tier` immutable, `deprecated_in`
+//! 5. Lockfile validation: `tier` immutable, `deprecated_in`
 //!    monotonic, `successor` monotonic. New lexicons added to the
 //!    lockfile inherit `first_seen_in_lexicon_set_version` from
 //!    `version.json`. Stale committed lockfile fails with a
 //!    regenerate-and-commit instruction.
-//! 6. Private-tier structural validation (§5.4): every private-tier
+//! 6. Private-tier structural validation: every private-tier
 //!    lexicon must declare an `audienceList` field — a string with
 //!    `at-uri` format referencing a `policy.audience` record —
 //!    unless the manifest entry carries `audience_exempt: true`
 //!    with an `exemption_reason`. Exemption is only valid for
 //!    substrate-class capabilities or implicit-substrate-trust oracle
 //!    consumers.
-//! 7. Codegen hash: the build emits a SHA-256 digest of the
-//!    codegen output, which the runtime crate exposes as a
-//!    constant for comparing builds. It is not checked against a
-//!    committed value; hand edits are prevented by regeneration,
-//!    since the output lives in OUT_DIR and is rebuilt every time.
+//! 7. Codegen hash: the SHA-256 digest of the codegen output, which
+//!    the runtime crate exposes as a constant for comparing builds.
+//!    Shipped output must match the digest in its stamp.
 //! 8. Emit `OUT_DIR/codegen-entry.rs` (path-redirected entrypoint
 //!    that mounts the codegen output at `crate::tools`) and
 //!    `OUT_DIR/registry.rs` (the `KRYPHOCRON_LEXICON_REGISTRY`
@@ -93,10 +92,10 @@ fn run() -> Result<(), BuildError> {
         stage_codegen_inputs(&lexicons_dir, &lexicon_files, &out_dir)?;
     let codegen_out = out_dir.join("codegen-output");
     reset_dir(&codegen_out)?;
-    run_codegen(&codegen_in, &codegen_out)?;
+    let codegen_hash = produce_codegen(&manifest_dir, &codegen_in, &codegen_out)?;
     let codegen_nsids = discover_codegen_nsids(&codegen_out)?;
 
-    // ---- Three-way consistency (§5.3) ----
+    // ---- Three-way consistency ----
     let lexicon_nsids: BTreeSet<String> =
         parsed_lexicons.keys().cloned().collect();
     let manifest_nsids: BTreeSet<String> =
@@ -112,15 +111,12 @@ fn run() -> Result<(), BuildError> {
     // ---- Manifest kind vs lexicon main-def type ----
     validate_manifest_kinds(&manifest, &parsed_lexicons)?;
 
-    // ---- Lockfile validation (§5.4) ----
+    // ---- Lockfile validation ----
     let updated_lockfile = validate_lockfile(&manifest, &lockfile, &version_doc)?;
     write_lockfile_freshness_artifact(&out_dir, &lock_path, &updated_lockfile)?;
 
-    // ---- Private-tier structural validation (§5.4) ----
+    // ---- Private-tier structural validation ----
     validate_private_tier_audience_refs(&manifest, &parsed_lexicons)?;
-
-    // ---- Hash codegen output (§5.3) ----
-    let codegen_hash = hash_codegen_output(&codegen_out)?;
 
     // ---- Emit generated artifacts ----
     write_codegen_entry(&out_dir, &codegen_out)?;
@@ -233,10 +229,9 @@ struct ManifestEntry {
     // `validate_manifest_kinds`.
     #[serde(default)]
     tier: Option<String>,
-    // §5.4 commits per-lexicon version on every entry; we
-    // deserialize it to enforce its presence as a structural
-    // schema check (deserialize fails if absent), but v0.1 does
-    // not yet consume the value.
+    // Every entry carries a per-lexicon version. It is
+    // deserialized so a missing one fails the build, but the
+    // value is not consumed yet.
     #[allow(dead_code)]
     lexicon_version: String,
     #[serde(default)]
@@ -286,8 +281,8 @@ fn read_manifest(p: &Path) -> Result<Manifest, BuildError> {
 
 fn read_lockfile(p: &Path) -> Result<Option<Lockfile>, BuildError> {
     if !p.exists() {
-        // §5.4 special-cases the first build: empty lockfile means
-        // "create on first build". Return None; downstream creates.
+        // No lockfile means a first build: return None and the
+        // lockfile is created downstream.
         return Ok(None);
     }
     let raw = fs::read_to_string(p)
@@ -329,7 +324,7 @@ fn parse_lexicons(paths: &[PathBuf]) -> Result<BTreeMap<String, LexiconDoc>, Bui
 }
 
 // ============================================================
-// Codegen subprocess invocation (§5.2 fallback path).
+// Codegen subprocess invocation (fallback path).
 // ============================================================
 
 /// Remove and recreate `dir`, so output from an earlier build (for
@@ -402,6 +397,164 @@ fn run_codegen(lexicons_dir: &Path, out_dir: &Path) -> Result<(), BuildError> {
     Ok(())
 }
 
+// ============================================================
+// Shipped codegen output.
+// ============================================================
+
+/// Directory, relative to the crate root, holding the codegen output
+/// that ships in the published crate. Not tracked in git; written by
+/// a release build with `EXPORT_ENV` set.
+const SHIPPED_DIR: &str = "generated";
+
+/// Set to `1` to run codegen and write its output and stamp to
+/// `SHIPPED_DIR`. Used at release time.
+const EXPORT_ENV: &str = "KRYPHOCRON_EXPORT_GENERATED";
+
+/// Set to `1` to fail rather than run codegen when the shipped output
+/// is missing or stale. Used to prove a package builds without the
+/// codegen binary.
+const REQUIRE_SHIPPED_ENV: &str = "KRYPHOCRON_REQUIRE_SHIPPED";
+
+/// `SHIPPED_DIR/stamp.json`: digests of the codegen input the shipped
+/// output was generated from, and of the output itself.
+#[derive(Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Stamp {
+    inputs_sha256: String,
+    output_sha256: String,
+}
+
+/// Fill `codegen_out` and return the digest of its contents.
+///
+/// - With `EXPORT_ENV` set, run codegen and also write the output and
+///   a stamp to `SHIPPED_DIR`.
+/// - Otherwise, if `SHIPPED_DIR` holds output generated from exactly
+///   the current codegen input, use it. Its files must hash to the
+///   stamped digest, so an edit to the shipped code fails the build.
+/// - Otherwise, run codegen, which needs the binary on `PATH`.
+fn produce_codegen(
+    manifest_dir: &Path,
+    codegen_in: &Path,
+    codegen_out: &Path,
+) -> Result<String, BuildError> {
+    println!("cargo:rerun-if-env-changed={EXPORT_ENV}");
+    println!("cargo:rerun-if-env-changed={REQUIRE_SHIPPED_ENV}");
+    let shipped = manifest_dir.join(SHIPPED_DIR);
+    let shipped_out = shipped.join("codegen-output");
+    let stamp_path = shipped.join("stamp.json");
+    println!("cargo:rerun-if-changed={}", stamp_path.display());
+
+    let inputs_sha256 = hash_tree(codegen_in, "json")?;
+
+    if env_flag(EXPORT_ENV) {
+        run_codegen(codegen_in, codegen_out)?;
+        let output_sha256 = hash_tree(codegen_out, "rs")?;
+        reset_dir(&shipped)?;
+        copy_tree(codegen_out, &shipped_out)?;
+        let stamp = Stamp {
+            inputs_sha256,
+            output_sha256: output_sha256.clone(),
+        };
+        let text = serde_json::to_string_pretty(&stamp)
+            .map_err(|e| BuildError::Io(format!("serialize stamp: {e}")))?;
+        fs::write(&stamp_path, format!("{text}\n"))
+            .map_err(|e| BuildError::Io(format!("write {}: {e}", stamp_path.display())))?;
+        return Ok(output_sha256);
+    }
+
+    let stamp = read_stamp(&stamp_path)?;
+    match stamp {
+        Some(stamp) if stamp.inputs_sha256 == inputs_sha256 => {
+            for (_, path) in collect_files(&shipped_out, "rs")? {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+            copy_tree(&shipped_out, codegen_out)?;
+            let output_sha256 = hash_tree(codegen_out, "rs")?;
+            if output_sha256 != stamp.output_sha256 {
+                return Err(BuildError::ShippedCodegenModified {
+                    expected: stamp.output_sha256,
+                    actual: output_sha256,
+                });
+            }
+            Ok(output_sha256)
+        }
+        stamp => {
+            if env_flag(REQUIRE_SHIPPED_ENV) {
+                return Err(BuildError::ShippedCodegenUnusable {
+                    stale: stamp.is_some(),
+                });
+            }
+            run_codegen(codegen_in, codegen_out)?;
+            hash_tree(codegen_out, "rs")
+        }
+    }
+}
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| v == "1")
+}
+
+fn read_stamp(p: &Path) -> Result<Option<Stamp>, BuildError> {
+    if !p.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(p)
+        .map_err(|e| BuildError::Io(format!("read {}: {e}", p.display())))?;
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|e| BuildError::Io(format!("parse {}: {e}", p.display())))
+}
+
+/// Every file under `dir` with extension `ext`, as (relative path with
+/// `/` separators, full path), sorted by relative path. The separator
+/// is fixed so digests agree across platforms.
+fn collect_files(dir: &Path, ext: &str) -> Result<Vec<(String, PathBuf)>, BuildError> {
+    fn inner(
+        root: &Path,
+        dir: &Path,
+        ext: &str,
+        out: &mut Vec<(String, PathBuf)>,
+    ) -> Result<(), BuildError> {
+        let entries = fs::read_dir(dir)
+            .map_err(|e| BuildError::Io(format!("read_dir {}: {e}", dir.display())))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| BuildError::Io(format!("read_dir entry: {e}")))?;
+            let path = entry.path();
+            if path.is_dir() {
+                inner(root, &path, ext, out)?;
+            } else if path.extension().is_some_and(|e| e == ext) {
+                let rel = path
+                    .strip_prefix(root)
+                    .map_err(|e| BuildError::Io(format!("{}: {e}", path.display())))?
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                out.push((rel, path));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    inner(dir, dir, ext, &mut out)?;
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), BuildError> {
+    for (rel, path) in collect_files(src, "rs")? {
+        let dest = dst.join(&rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| BuildError::Io(format!("create {}: {e}", parent.display())))?;
+        }
+        fs::copy(&path, &dest).map_err(|e| {
+            BuildError::Io(format!("copy {} to {}: {e}", path.display(), dest.display()))
+        })?;
+    }
+    Ok(())
+}
+
 fn discover_codegen_nsids(codegen_out: &Path) -> Result<BTreeSet<String>, BuildError> {
     let mut out = BTreeSet::new();
     visit_codegen_files(codegen_out, &mut |p, relpath| {
@@ -452,7 +605,7 @@ where
 }
 
 // ============================================================
-// Three-way consistency (§5.3).
+// Three-way consistency.
 // ============================================================
 
 /// `codegen_expected` is the subset of `lexicon` handed to codegen
@@ -545,7 +698,7 @@ fn record_entries(manifest: &Manifest) -> impl Iterator<Item = (&String, &Manife
 }
 
 // ============================================================
-// Lockfile validation (§5.4).
+// Lockfile validation.
 // ============================================================
 
 fn validate_lockfile(
@@ -578,7 +731,7 @@ fn validate_lockfile(
         };
 
         if let Some(prior_entry) = prior.lexicons.get(nsid) {
-            // §5.4: tier is immutable.
+            // tier is immutable.
             if prior_entry.tier_locked != new_lock.tier_locked {
                 return Err(BuildError::TierImmutableViolated {
                     nsid: nsid.clone(),
@@ -586,7 +739,7 @@ fn validate_lockfile(
                     current: new_lock.tier_locked.clone(),
                 });
             }
-            // §5.4: deprecated_in is monotonic — once set, cannot
+            // deprecated_in is monotonic — once set, cannot
             // be cleared or changed.
             if prior_entry.deprecated_in_locked.is_some()
                 && prior_entry.deprecated_in_locked != new_lock.deprecated_in_locked
@@ -597,7 +750,7 @@ fn validate_lockfile(
                     current: new_lock.deprecated_in_locked.clone(),
                 });
             }
-            // §5.4: successor is monotonic — once set, cannot change.
+            // successor is monotonic — once set, cannot change.
             if prior_entry.successor_locked.is_some()
                 && prior_entry.successor_locked != new_lock.successor_locked
             {
@@ -723,7 +876,7 @@ impl<'a> From<&'a LockEntry> for LockEntrySerialize<'a> {
 }
 
 // ============================================================
-// Private-tier structural validation (§5.4).
+// Private-tier structural validation.
 // ============================================================
 
 fn validate_private_tier_audience_refs(
@@ -738,7 +891,7 @@ fn validate_private_tier_audience_refs(
         }
 
         if entry.audience_exempt {
-            // §5.4 commits: exemption requires a documented reason.
+            // exemption requires a documented reason.
             if entry.exemption_reason.as_deref().unwrap_or("").is_empty() {
                 return Err(BuildError::MissingExemptionReason(nsid.clone()));
             }
@@ -784,13 +937,12 @@ fn lexicon_declares_audience_ref(doc: &LexiconDoc) -> bool {
     };
 
     // Private-tier lexicons must declare an `audienceList` field that is an
-    // AT-URI reference to a tools.kryphocron.policy.audience record. Per
-    // KRYPHOCRON_CRATE_DESIGN.md:4244,4252-4255,4392-4399 the reference is a
-    // live read-time pointer (not an embedded snapshot), encoded at the
-    // lexicon level as a string with at-uri format. CRATE_DESIGN.md:3636-3642
-    // specifies the rule checks the field's presence and reference-target,
-    // not its exact type identity — so we match the conventional field name
-    // carrying the at-uri format rather than a record-def ref. The field name
+    // AT-URI reference to a tools.kryphocron.policy.audience record. The
+    // reference is a live read-time pointer (not an embedded snapshot),
+    // encoded at the lexicon level as a string with at-uri format. The rule
+    // checks the field's presence and reference target, not its exact type
+    // identity, so we match the conventional field name carrying the at-uri
+    // format rather than a record-def ref. The field name
     // is matched explicitly because other at-uri-string fields (e.g.
     // publicCompanion) are not audience references.
     matches!(
@@ -800,26 +952,21 @@ fn lexicon_declares_audience_ref(doc: &LexiconDoc) -> bool {
 }
 
 // ============================================================
-// Hash-based hand-edit rejection (§5.3).
+// Tree digests (codegen hash, shipped-output stamp).
 // ============================================================
 
-fn hash_codegen_output(dir: &Path) -> Result<String, BuildError> {
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-    visit_codegen_files(dir, &mut |p, rel| {
-        let mut buf = Vec::new();
-        fs::File::open(p)
-            .and_then(|mut f| f.read_to_end(&mut buf))
-            .map_err(|e| BuildError::Io(format!("read {}: {e}", p.display())))?;
-        entries.push((rel.to_string(), buf));
-        Ok(())
-    })?;
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-
+/// SHA-256 over each `ext` file's relative path and contents, in path
+/// order. Paths use `/`, so the digest is the same on every platform.
+fn hash_tree(dir: &Path, ext: &str) -> Result<String, BuildError> {
     let mut hasher = sha2::Sha256::new();
-    for (rel, bytes) in entries {
+    for (rel, path) in collect_files(dir, ext)? {
+        let mut buf = Vec::new();
+        fs::File::open(&path)
+            .and_then(|mut f| f.read_to_end(&mut buf))
+            .map_err(|e| BuildError::Io(format!("read {}: {e}", path.display())))?;
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
-        hasher.update(&bytes);
+        hasher.update(&buf);
         hasher.update(b"\0");
     }
     let digest = hasher.finalize();
@@ -883,11 +1030,11 @@ fn write_registry(
     ));
 
     // ---- KRYPHOCRON_LEXICON_REGISTRY constant ----
-    s.push_str("/// Authoritative registry of v1 lexicons (§5.3).\n");
+    s.push_str("/// Authoritative registry of v1 lexicons.\n");
     s.push_str("///\n");
     s.push_str("/// Generated from `kryphocron-manifest.json` at build time. The\n");
     s.push_str("/// substrate's runtime trust anchor is this compiled-in constant\n");
-    s.push_str("/// (§5.4 build-time-authoritative discipline); the on-disk\n");
+    s.push_str("/// (build-time-authoritative discipline); the on-disk\n");
     s.push_str("/// manifest is consulted at build time only.\n");
     s.push_str(
         "pub const KRYPHOCRON_LEXICON_REGISTRY: &[crate::LexiconRegistryEntry] = &[\n",
@@ -935,7 +1082,7 @@ fn write_registry(
     // ---- impl Tier { pub const fn from_nsid } ----
     s.push_str("impl crate::Tier {\n");
     s.push_str("    /// Map an NSID to its tier classification via the closed-\n");
-    s.push_str("    /// namespace registry (§4.1, §5.3). `const fn`: the match is\n");
+    s.push_str("    /// namespace registry. `const fn`: the match is\n");
     s.push_str("    /// generated from the registry at build time.\n");
     s.push_str("    ///\n");
     s.push_str("    /// # Errors\n");
@@ -1041,6 +1188,13 @@ enum BuildError {
     Env(String),
     Io(String),
     CodegenBinaryMissing,
+    ShippedCodegenModified {
+        expected: String,
+        actual: String,
+    },
+    ShippedCodegenUnusable {
+        stale: bool,
+    },
     CodegenSpawn(String),
     CodegenFailed(i32),
     ManifestParse(String),
@@ -1105,12 +1259,35 @@ impl std::fmt::Display for BuildError {
                 f,
                 "proto-blue-codegen binary not found on PATH.\n\
                  \n\
-                 §5.2's subprocess-fallback integration path requires the\n\
-                 codegen binary be installed. Run:\n\
+                 The published crate ships its generated code, so this binary\n\
+                 is needed only when no shipped output matches the lexicons:\n\
+                 a git checkout, or a lexicon changed since the last export.\n\
+                 Run:\n\
                  \n\
                  \x20   cargo install proto-blue-codegen --version ~0.3.1\n\
                  \n\
                  then rebuild kryphocron-lexicons."
+            ),
+            BuildError::ShippedCodegenModified { expected, actual } => write!(
+                f,
+                "the shipped codegen output in `{SHIPPED_DIR}/` does not match its stamp.\n\
+                 \n\
+                 expected sha256 {expected}\n\
+                 actual   sha256 {actual}\n\
+                 \n\
+                 The generated code was edited after export. Never edit it by\n\
+                 hand; re-export with `{EXPORT_ENV}=1 cargo build`."
+            ),
+            BuildError::ShippedCodegenUnusable { stale } => write!(
+                f,
+                "{REQUIRE_SHIPPED_ENV} is set, but `{SHIPPED_DIR}/` {}.\n\
+                 \n\
+                 Re-export with `{EXPORT_ENV}=1 cargo build`.",
+                if *stale {
+                    "was generated from different lexicons"
+                } else {
+                    "is missing"
+                }
             ),
             BuildError::CodegenSpawn(d) => write!(f, "could not spawn proto-blue-codegen: {d}"),
             BuildError::CodegenFailed(code) => {
@@ -1123,7 +1300,7 @@ impl std::fmt::Display for BuildError {
                 f,
                 "manifest_version `{v}` is not recognized.\n\
                  v0.1 supports manifest_version = \"1.0.0\" only;\n\
-                 unrecognized schemas are rejected explicitly per §5.4."
+                 unrecognized schemas are rejected explicitly."
             ),
             BuildError::LockfileParse(d) => {
                 write!(f, ".kryphocron-manifest.lock parse error: {d}")
@@ -1144,7 +1321,7 @@ impl std::fmt::Display for BuildError {
                 lexicon_minus_codegen,
                 codegen_minus_lexicon,
             } => {
-                writeln!(f, "NSID set mismatch (§5.3 three-way consistency)\n")?;
+                writeln!(f, "NSID set mismatch (three-way consistency)\n")?;
                 if !lexicon_minus_manifest.is_empty() {
                     writeln!(f, "Lexicons present but missing from manifest:")?;
                     for n in lexicon_minus_manifest {
@@ -1183,17 +1360,17 @@ impl std::fmt::Display for BuildError {
                 f,
                 "lexicon `{nsid}` attempted tier change from `{locked}` to `{current}`. \
                  Tier is immutable; this is forbidden. To change semantics, introduce \
-                 a new NSID as a successor lexicon (§5.5 deprecate-and-replace)."
+                 a new NSID as a successor lexicon (deprecate-and-replace)."
             ),
             BuildError::DeprecationMonotonicityViolated { nsid, locked, current } => write!(
                 f,
                 "lexicon `{nsid}` attempted deprecation reversal (locked={locked:?}, current={current:?}). \
-                 deprecated_in is monotonic per §5.4; once set, it cannot be removed or reversed."
+                 deprecated_in is monotonic; once set, it cannot be removed or reversed."
             ),
             BuildError::SuccessorMonotonicityViolated { nsid, locked, current } => write!(
                 f,
                 "lexicon `{nsid}` attempted successor change (locked={locked:?}, current={current:?}). \
-                 Once set, successor is immutable per §5.4."
+                 Once set, successor is immutable."
             ),
             BuildError::StaleLockfile { staging, committed } => write!(
                 f,
@@ -1213,7 +1390,7 @@ impl std::fmt::Display for BuildError {
                 "private-tier lexicon `{nsid}` does not declare an audience-list reference field \
                  (`audienceList: string<format:at-uri>` referencing a `{expected_ref}` record).\n\
                  \n\
-                 Private-tier lexicons must declare audience gating per §5.4 as an AT-URI \
+                 Private-tier lexicons must declare audience gating as an AT-URI \
                  reference to a `{expected_ref}` record, to be structurally consistent with \
                  their tier classification. Lexicons that are operator-internal infrastructure \
                  may set `audience_exempt: true` in their manifest entry with an \
@@ -1223,13 +1400,13 @@ impl std::fmt::Display for BuildError {
             BuildError::MissingExemptionReason(nsid) => write!(
                 f,
                 "lexicon `{nsid}` is marked `audience_exempt: true` but does not document an \
-                 `exemption_reason`. §5.4 requires every exempt entry to identify the \
+                 `exemption_reason`. Every exempt entry must identify the \
                  substrate-class capability or oracle that gates access."
             ),
             BuildError::AudienceMechanismMustBeExempt { nsid } => write!(
                 f,
                 "lexicon `{nsid}` is the audience mechanism itself; the manifest entry must \
-                 set `audience_exempt: true` with an `exemption_reason` per §5.4."
+                 set `audience_exempt: true` with an `exemption_reason`."
             ),
             BuildError::UnknownTier(t) => {
                 write!(f, "unrecognized tier value `{t}` (expected `public` or `private`)")

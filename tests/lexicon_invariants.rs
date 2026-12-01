@@ -1,33 +1,33 @@
 //! Invariant tests for the kryphocron-lexicons companion crate.
 //!
 //! Aim: invariant verification, not coverage. This file pins
-//! the structural properties §5.3 / §5.4 / §5.7 commit:
+//! the crate's structural properties:
 //!
 //! - **Round-trip parsing**: every v1 lexicon JSON in
 //!   `lexicons/` deserializes as a `LexiconDoc` per
 //!   `proto-blue-lexicon`. Catches schema drift in either the
 //!   committed lexicon JSON or the upstream parser.
 //! - **Registry pinning**: `KRYPHOCRON_LEXICON_REGISTRY` contains
-//!   exactly the eight v1 NSIDs in §5.7's tier classifications.
+//!   exactly the eight v1 NSIDs with their tier classifications.
 //!   Catches accidental tier changes (which the lockfile would
 //!   also catch at build time, but pinning here is a public-
 //!   surface contract).
 //! - **`Tier::from_nsid` pinning**: each of the eight v1 NSIDs
 //!   resolves to its committed tier; unknown NSIDs return
 //!   `Err(UnknownNsid::NotRegistered)`. The closed-namespace
-//!   property of §4.1 is structural here.
+//!   property is structural here.
 //! - **Audience-ref structural rule sanity**: every private-tier
 //!   lexicon either declares the `audienceList` at-uri reference
 //!   field or is marked `audience_exempt` in the manifest. This test
-//!   shadows the build-script check (§5.4) for an outside-the-
+//!   shadows the build-script check for an outside-the-
 //!   build-pipeline second opinion.
 //!
 //! Build-script **failure-mode** tests (drift between manifest /
 //! lexicons / codegen output producing specific errors; lockfile
 //! immutability violations producing specific errors; private-
-//! tier audience-list missing producing the §5.4 error;
-//! hash-based hand-edit rejection) are exercised via manual
-//! reproductions documented separately, not in this file —
+//! tier audience-list missing producing its error; edited
+//! shipped output failing its stamp check) are exercised via
+//! manual reproductions, not in this file —
 //! triggering them requires committing a deliberately-broken
 //! manifest, which is unsuited to an in-tree test.
 
@@ -39,7 +39,7 @@ use kryphocron_lexicons::{
     KRYPHOCRON_LEXICON_REGISTRY, LexiconDoc, Nsid, Tier, UnknownNsid,
 };
 
-/// The eight v1 NSIDs and their §5.4-committed tiers.
+/// The eight v1 NSIDs and their committed tiers.
 fn v1_nsids() -> Vec<(&'static str, Tier)> {
     vec![
         ("tools.kryphocron.feed.postPublic", Tier::Public),
@@ -100,7 +100,7 @@ fn registry_size_pinned_at_eight() {
     assert_eq!(
         KRYPHOCRON_LEXICON_REGISTRY.len(),
         8,
-        "v1 baseline lexicon set is eight entries (§5.7)",
+        "v1 baseline lexicon set is eight entries",
     );
 }
 
@@ -138,7 +138,7 @@ fn tier_from_nsid_rejects_lookalike_with_wrong_authority() {
 }
 
 #[test]
-fn private_tier_lexicons_satisfy_section_5_4_rule() {
+fn private_tier_lexicons_satisfy_audience_rule() {
     // Each private-tier lexicon either:
     // (a) is `tools.kryphocron.policy.audience` itself (the
     //     audience mechanism), or
@@ -147,7 +147,7 @@ fn private_tier_lexicons_satisfy_section_5_4_rule() {
     //     build time; this test shadows the structural check by
     //     re-reading the lexicon JSON).
     //
-    // The build script enforces this on every build (§5.4); this
+    // The build script enforces this on every build; this
     // is a second-opinion shadow check that catches a future
     // commit that toggles a private lexicon to non-exempt without
     // adding the audienceList at-uri reference.
@@ -168,7 +168,7 @@ fn private_tier_lexicons_satisfy_section_5_4_rule() {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         if audience_exempt {
-            // Must have an exemption_reason per §5.4.
+            // Must have an exemption_reason.
             assert!(
                 entry
                     .get("exemption_reason")

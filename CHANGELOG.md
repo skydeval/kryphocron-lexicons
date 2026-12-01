@@ -9,6 +9,17 @@ convention.
 [Keep a Changelog]: https://keepachangelog.com/en/1.1.0/
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
 
+## [0.4.0] — 2026-11-30
+
+### Changed
+- The published crate ships its generated Rust code in `generated/`, with a `stamp.json` holding digests of the codegen input and output. Building it as a dependency, or through `cargo install` of a dependent crate, needs no `proto-blue-codegen` binary.
+- The build uses the shipped code only when its input digest matches the current lexicons, and fails with `ShippedCodegenModified` if the shipped files do not hash to the stamped output digest. Otherwise it runs `proto-blue-codegen` as before, so a git checkout or a changed lexicon still needs the binary.
+- `KRYPHOCRON_EXPORT_GENERATED=1` regenerates `generated/` for a release. `KRYPHOCRON_REQUIRE_SHIPPED=1` fails the build (`ShippedCodegenUnusable`) instead of running the generator.
+- `KRYPHOCRON_CODEGEN_HASH` uses `/` in relative paths on every platform. On Linux and macOS its value is unchanged; on Windows it now matches them.
+- The package lists its files explicitly, so stray files in the working tree are not published.
+
+Lexicons, generated types and the registry are unchanged.
+
 ## [0.3.5] — 2026-10-21
 
 ### Changed

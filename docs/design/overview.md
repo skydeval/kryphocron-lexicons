@@ -54,7 +54,8 @@ kryphocron-lexicons/
 - **Lexicon JSON.** Eight record lexicons and six procedure
   lexicons. See [lexicon-set.md](lexicon-set.md).
 - **Generated Rust types** for the record lexicons, produced by
-  `proto-blue-codegen` at build time and mounted at
+  `proto-blue-codegen`, shipped in the published crate (see
+  [build-pipeline.md](build-pipeline.md)) and mounted at
   `kryphocron_lexicons::tools::*`.
 - **`KRYPHOCRON_LEXICON_REGISTRY`.** This compiled-in constant gives
   every record NSID's tier and deprecation state. kryphocron uses it

@@ -111,42 +111,24 @@ kryphocron substrate, depending on this crate directly works
 
 ## Build prerequisites
 
-Building kryphocron-lexicons requires `proto-blue-codegen`
-installed as a binary in the build environment. The codegen
-tool generates Rust types from the lexicon JSON files at
-build time.
+Depending on kryphocron-lexicons from crates.io needs nothing
+beyond Cargo. The published crate ships the Rust types generated
+from its lexicons, and the build checks them against a stamped
+SHA-256 digest instead of regenerating them.
 
-This applies to **every build that includes this crate**,
-including crates that depend on it directly or through
-kryphocron. The generated types are not shipped in the
-published crate; the build script regenerates them each time,
-and fails with the install command if the binary is missing.
-
-To install:
+Building from a git checkout, or after changing a lexicon, runs
+the generator, `proto-blue-codegen`, which must be installed as
+a binary:
 
 ```bash
 cargo install proto-blue-codegen --version '~0.3.1'
 ```
 
-**Why a binary, not a library dependency?** `proto-blue-codegen`
-0.3.x ships only as a CLI binary, with no library API to call
-from `build.rs`, so the build script runs it as a subprocess.
-If `proto-blue-codegen` later exposes a library API, the build
-script can call it in-process instead, and the installed binary
-will no longer be needed. That change does not touch the wire
-format.
-
-### CI integration
-
-In any CI that builds this crate, or a crate depending on it,
-install the codegen binary before `cargo build`:
-
-```yaml
-- name: Install proto-blue-codegen
-  run: cargo install proto-blue-codegen --version '~0.3.1'
-- name: Build
-  run: cargo build
-```
+`proto-blue-codegen` 0.3.x ships only as a CLI binary, with no
+library API to call from `build.rs`, so the build script runs it
+as a subprocess. See
+[docs/design/build-pipeline.md](docs/design/build-pipeline.md)
+for how the shipped output is exported and checked.
 
 ## What this crate ships in detail
 
@@ -157,8 +139,8 @@ install the codegen binary before `cargo build`:
 - `KRYPHOCRON_LEXICON_REGISTRY` — the build-time-authoritative
   registry constant consumed by the kryphocron crate.
 - `KRYPHOCRON_CODEGEN_HASH` — SHA-256 digest of the generated
-  code. It is published for comparison, not checked against a
-  committed value.
+  code. The shipped generated code must match the digest
+  stamped when it was exported.
 - Build-time three-way consistency check between lexicon JSON,
   the manifest, and the codegen output. Mismatch in any
   direction is a build failure. Each manifest entry's `kind`
@@ -190,10 +172,9 @@ install the codegen binary before `cargo build`:
   shape. A `proto-blue-codegen` minor bump that changes the
   emitted types is a breaking change for downstream consumers
   and will be released as a `kryphocron-lexicons` minor bump.
-- The primary library-API integration path for
-  `proto-blue-codegen` is blocked on upstream exposing a
-  `lib.rs`; until then, the build uses the subprocess fallback
-  (see [Build prerequisites](#build-prerequisites)).
+- Building from a git checkout needs the `proto-blue-codegen`
+  binary, because it has no library API to call in-process (see
+  [Build prerequisites](#build-prerequisites)).
 
 ## License
 

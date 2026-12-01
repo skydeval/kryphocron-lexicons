@@ -1,6 +1,6 @@
 [package]
 name = "kryphocron-lexicons"
-version = "0.3.5"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MPL-2.0 AND CC0-1.0"
@@ -10,8 +10,25 @@ categories = ["development-tools"]
 authors = ["skydeval <skydeval@mail.nearhorizon.app>"]
 repository = "https://github.com/skydeval/kryphocron-lexicons"
 readme = "README.md"
+# `generated/` is git-ignored but shipped: it holds the codegen output
+# exported at release, so downstream builds need no codegen binary.
+include = [
+    "/src/**",
+    "/tests/**",
+    "/build.rs",
+    "/lexicons/**",
+    "/generated/**",
+    "/kryphocron-manifest.json",
+    "/.kryphocron-manifest.lock",
+    "/version.json",
+    "/docs/design/**",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/SECURITY.md",
+    "/LICENSE-*",
+]
 
-# Dual-license per §9.8 (kryphocron design doc):
+# Dual license:
 # - Rust code (codegen wrappers, build.rs, lib.rs) under
 #   MPL-2.0 (file-level copyleft, matches the kryphocron core
 #   crate's license).
@@ -27,8 +44,7 @@ path = "src/lib.rs"
 
 [dependencies]
 # Validated AT Protocol identifier newtypes (Did, Nsid, AtUri,
-# RecordKey, Tid, Datetime). §5 references proto-blue-lexicon as
-# the dep but the identifier types live in this sibling crate.
+# RecordKey, Tid, Datetime).
 proto-blue-syntax = "~0.3.1"
 
 # Data-shape types (BlobRef, etc.) that proto-blue-codegen emits
@@ -37,14 +53,14 @@ proto-blue-syntax = "~0.3.1"
 proto-blue-lex-data = "~0.3.1"
 
 # Validated lexicon document parsing. Used by build.rs for the
-# §5.4 private-tier structural validation rule.
+# private-tier structural validation rule.
 proto-blue-lexicon = "~0.3.1"
 
-# Stable, deterministic SHA-256 hashing for the §5.3 generated-
-# code digest (KRYPHOCRON_CODEGEN_HASH).
+# Stable, deterministic SHA-256 hashing for the generated-code
+# digest (KRYPHOCRON_CODEGEN_HASH).
 sha2 = "0.10"
 
-# §9.5 structured error derivation.
+# Structured error derivation.
 thiserror = "2"
 
 # JSON parsing for the manifest / lockfile / version.json.
@@ -60,16 +76,13 @@ serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 which = "7"
 
-# Note on proto-blue-codegen: §5.2 prescribes a primary library-API
-# integration path with subprocess fallback. proto-blue-codegen
-# 0.3.x ships as a binary-only crate (no lib.rs), so the build
-# uses the subprocess fallback. The build script discovers the
-# `proto-blue-codegen` binary on PATH via the `which` crate and
-# spawns it as a subprocess. Operators must install the binary
-# (e.g., `cargo install proto-blue-codegen --version ~0.3.1`)
-# before the kryphocron-lexicons build will succeed. If upstream
-# later exposes a library API, this build script can swap to that
-# path without a wire-format-touching change.
+# Note on proto-blue-codegen: 0.3.x ships as a binary-only crate
+# (no lib.rs). When the build has to run it, the build script finds
+# the binary on PATH via the `which` crate and spawns it as a
+# subprocess. The published crate ships the output in `generated/`,
+# so the binary is needed only to build from a git checkout or after
+# changing a lexicon. If upstream later exposes a library API, the
+# build script can call it in-process without a wire-format change.
 
 [dev-dependencies]
 tempfile = "3"

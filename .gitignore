@@ -1,7 +1,4 @@
 /target
 /generated
-docs/internal/
-.claude/
-.chainlink
 .mcp.json
 .vscode

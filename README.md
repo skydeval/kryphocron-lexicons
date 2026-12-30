@@ -66,6 +66,25 @@ lockfile, and the manifest marks them `"kind": "procedure"`. They
 ship as JSON and load through `lexicons()`; no Rust codegen is
 emitted for them, since it would be an XRPC client.
 
+## What's new in 0.4
+
+The published crate ships its generated Rust code, so depending on
+it no longer needs `proto-blue-codegen` installed (see
+[Build prerequisites](#build-prerequisites)). The lexicons, the
+generated types and the registry are the same as in 0.3.5.
+
+## What's new in 0.3.2 to 0.3.5
+
+`postPrivate` gains optional fields that stay readable when a post's
+content is in `encodedContent`: `embedBlobs`, `mentionDids`, `quote`
+and `mediaKinds`. AppViews can use them to index mentions and quotes,
+and to filter by media, without decoding. The encoder sets them, so
+readers treat them as asserted rather than verified.
+
+The descriptions now define what `encodedContent` holds for
+`laquna/0.2`, and say plainly that private posts, blocks and mutes
+can reach the firehose like any repo record.
+
 ## What's new in 0.3.1
 
 Media for private posts. New defs in `feed.postPublic`, referenced
